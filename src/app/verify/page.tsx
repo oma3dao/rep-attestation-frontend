@@ -16,12 +16,14 @@ import {
   artifactDidFromBytes,
 } from "@oma3/omatrust/identity"
 import { Button } from "@/components/ui/button"
+import { getControllerAuthorization } from "@oma3/omatrust/reputation"
 import { Badge } from "@/components/ui/badge"
 import { useToast } from "@/components/ui/toast"
 import { LatestAttestations } from "@/components/latest-attestations"
 import {
   getVerifiedAttestationsForDIDWithMetadata,
   sortByCategoryPriority,
+  getProviderAndEas,
   type EnrichedAttestationResult,
 } from "@/lib/attestation-queries"
 import { getActiveChain } from "@/lib/blockchain"
@@ -66,6 +68,7 @@ type WebsiteClaim = {
   subjectLabel?: string
   valid: boolean
   reasons: string[]
+  checks: ResponsibilityClaimVerification["checks"]
 }
 
 type ResponsibilityClaimVerification = {
@@ -80,6 +83,7 @@ type ResponsibilityClaimVerification = {
     notRevoked: boolean
     currentlyEffective: boolean
     controllerAuthorized: boolean
+    issuedDuringAuthorizationWindow: boolean
   }
   reasons: string[]
 }
@@ -205,6 +209,14 @@ function toTimestampSeconds(value: unknown) {
   return 0
 }
 
+// Decoded uint64 values may be bigint, decimal strings, or safe integers.
+function toClaimIssuedAt(value: unknown): bigint | null {
+  if (typeof value === "bigint") return value >= BigInt(0) ? value : null
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return BigInt(value)
+  if (typeof value === "string" && /^\d+$/.test(value)) return BigInt(value)
+  return null
+}
+
 function isCurrentlyEffective(attestation: EnrichedAttestationResult) {
   const now = Math.floor(Date.now() / 1000)
   const effectiveAt = toTimestampSeconds(attestation.decodedData?.effectiveAt)
@@ -263,6 +275,7 @@ function formatResponsibilityCheckName(name: keyof ResponsibilityClaimVerificati
     case "notRevoked": return "Not revoked"
     case "currentlyEffective": return "Currently effective"
     case "controllerAuthorized": return "Controller authorized"
+    case "issuedDuringAuthorizationWindow": return "Issued during authorization window"
     default: return name
   }
 }
@@ -520,28 +533,44 @@ async function verifyResponsibilityClaimForArtifact(
   const subject = getDecodedString(attestation, "subject")
   const responsibilityTypes = getDecodedStringArray(attestation, "responsibilityType")
   const subjectLabel = getDecodedString(attestation, "subjectLabel")
-  const controllerDid = `did:pkh:eip155:${getActiveChain().id}:${attestation.attester.toLowerCase()}`
+  const issuedAt = toClaimIssuedAt(attestation.decodedData?.issuedAt)
+  const chainId = getActiveChain().id
+  const controllerDid = `did:pkh:eip155:${chainId}:${attestation.attester.toLowerCase()}`
 
   const checks = {
-    schemaValid: attestation.schemaId === "responsibility-claim" && !!responsibleParty && !!subject && responsibilityTypes.length > 0,
+    schemaValid: attestation.schemaId === "responsibility-claim" && !!responsibleParty && !!subject && responsibilityTypes.length > 0 && issuedAt !== null,
     subjectMatches: subject.toLowerCase() === artifactDid.toLowerCase(),
     notRevoked: attestation.revocationTime === 0,
     currentlyEffective: isCurrentlyEffective(attestation),
     controllerAuthorized: false,
+    issuedDuringAuthorizationWindow: false,
   }
   const reasons: string[] = []
 
   if (!checks.schemaValid) reasons.push("Responsibility claim is missing required fields.")
+  if (issuedAt === null) reasons.push("Responsibility claim issuedAt is missing or invalid.")
   if (!checks.subjectMatches) reasons.push("Responsibility claim subject does not match this artifact DID.")
   if (!checks.notRevoked) reasons.push("Responsibility claim has been revoked.")
   if (!checks.currentlyEffective) reasons.push("Responsibility claim is not currently effective.")
 
   if (responsibleParty) {
     try {
-      const confirmation = await getControllerConfirmation({ subjectDid: responsibleParty })
-      checks.controllerAuthorized = confirmation.controllerKeys.some((key) => (
-        isSameControllerId(key.canonicalId, controllerDid)
-      ))
+      const authorization = await getControllerAuthorization({
+        subjectDid: responsibleParty,
+        controllerDid,
+        chain: `eip155:${chainId}`,
+        ...getProviderAndEas(chainId),
+      })
+      checks.controllerAuthorized = authorization.authorized
+      if (authorization.anchoredFrom == null) {
+        reasons.push("Controller authorization window could not be established.")
+      } else if (issuedAt !== null) {
+        checks.issuedDuringAuthorizationWindow = issuedAt >= authorization.anchoredFrom &&
+          (authorization.until == null || issuedAt < authorization.until)
+        if (!checks.issuedDuringAuthorizationWindow) {
+          reasons.push("Claim was issued outside the controller's authorization window.")
+        }
+      }
       if (!checks.controllerAuthorized) {
         reasons.push("Attester is not an authorized controller for the responsible party.")
       }
@@ -595,6 +624,7 @@ async function buildArtifactVerification(
       subjectLabel: claim.verification.subjectLabel,
       valid: claim.verification.valid,
       reasons: claim.verification.reasons,
+      checks: claim.verification.checks,
     }))
 
   return {
@@ -684,6 +714,24 @@ function AuthorizedPartiesSection({
   )
 }
 
+function ResponsibilityChecks({ checks }: { checks: ResponsibilityClaimVerification["checks"] }) {
+  return (
+    <details className="group mt-4 rounded-md border border-border/70 bg-muted/30 p-3">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-medium text-foreground">
+        Verification checks
+        <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {Object.entries(checks).map(([name, passed]) => (
+          <Badge key={name} variant={passed ? "success" : "secondary"}>
+            {formatResponsibilityCheckName(name as keyof ResponsibilityClaimVerification["checks"])}
+          </Badge>
+        ))}
+      </div>
+    </details>
+  )
+}
+
 function WebsiteClaimsSection({ claims }: { claims: WebsiteClaim[] }) {
   return (
     <section className="space-y-4">
@@ -723,6 +771,7 @@ function WebsiteClaimsSection({ claims }: { claims: WebsiteClaim[] }) {
                   {claim.valid ? "Verified" : "Needs review"}
                 </Badge>
               </div>
+              <ResponsibilityChecks checks={claim.checks} />
             </li>
           ))}
         </ul>
@@ -770,26 +819,14 @@ function ResponsibilityClaimCard({
         <span className="shrink-0 text-sm text-muted-foreground">{date}</span>
       </div>
 
-      <details className="group mt-4 rounded-md border border-border/70 bg-muted/30 p-3">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-medium text-foreground">
-          Verification checks
-          <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
-        </summary>
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          {Object.entries(verification.checks).map(([name, passed]) => (
-            <Badge key={name} variant={passed ? "success" : "secondary"}>
-              {formatResponsibilityCheckName(name as keyof ResponsibilityClaimVerification["checks"])}
-            </Badge>
+      <ResponsibilityChecks checks={verification.checks} />
+      {verification.reasons.length > 0 ? (
+        <ul className="mt-3 space-y-1 text-xs text-muted-foreground">
+          {verification.reasons.map((reason) => (
+            <li key={reason}>{reason}</li>
           ))}
-        </div>
-        {verification.reasons.length > 0 ? (
-          <ul className="mt-3 space-y-1 text-xs text-muted-foreground">
-            {verification.reasons.map((reason) => (
-              <li key={reason}>{reason}</li>
-            ))}
-          </ul>
-        ) : null}
-      </details>
+        </ul>
+      ) : null}
     </div>
   )
 }
