@@ -531,12 +531,16 @@ describe('Verify page', () => {
     ['before the start', 99, BigInt(100), BigInt(200), false],
     ['at the start', 100, BigInt(100), BigInt(200), true],
     ['one second before the end', 199, BigInt(100), BigInt(200), true],
-    ['at the exclusive end', 200, BigInt(100), BigInt(200), false],
+    ['at the inclusive end', 200, BigInt(100), BigInt(200), true],
     ['after the end', 201, BigInt(100), BigInt(200), false],
     ['at an open-ended start', 100, BigInt(100), null, true],
     ['after an open-ended start', 1000, BigInt(100), null, true],
     ['before an open-ended start', 99, BigInt(100), null, false],
-    ['with bigint timestamps', BigInt('9007199254740993'), BigInt('9007199254740992'), BigInt('9007199254740993'), false],
+    ['with bigint timestamps at the end', BigInt('9007199254740993'), BigInt('9007199254740992'), BigInt('9007199254740993'), true],
+    ['with bigint timestamps after the end', BigInt('9007199254740994'), BigInt('9007199254740992'), BigInt('9007199254740993'), false],
+    ['with no start bound', 0, null, null, true],
+    ['with no start bound at the end', 200, null, BigInt(200), true],
+    ['with no start bound after the end', 201, null, BigInt(200), false],
     ['with decimal string timestamps', '100', BigInt(100), null, true],
   ])('checks claim issuance %s', async (_label, issuedAt, anchoredFrom, until, passes) => {
     mockGetVerifiedAttestations.mockResolvedValueOnce([{
@@ -575,26 +579,33 @@ describe('Verify page', () => {
       searchAndVerify('did:artifact:bafkreiabc')
       await waitFor(() => expect(screen.getByText('Needs review')).toBeInTheDocument())
       expect(screen.getByText('Responsibility claim issuedAt is missing or invalid.')).toBeInTheDocument()
+      expect(screen.queryByText('Responsibility claim is missing required fields.')).not.toBeInTheDocument()
     }
   )
 
-  it('requires a durable authorization start even when the controller is currently authorized', async () => {
-    mockGetVerifiedAttestations.mockResolvedValueOnce([responsibilityClaimAttestation])
-    mockGetControllerAuthorization.mockResolvedValueOnce({ authorized: true, anchoredFrom: null, until: null })
+  it.each(['responsibleParty', 'subject', 'responsibilityType'].flatMap((field) =>
+    [undefined, 'invalid'].map((issuedAt) => ({ field, issuedAt }))
+  ))('uses only the generic field error when $field is missing and issuedAt is $issuedAt', async ({ field, issuedAt }) => {
+    mockGetVerifiedAttestations.mockResolvedValueOnce([{
+      ...responsibilityClaimAttestation,
+      decodedData: { ...responsibilityClaimAttestation.decodedData, [field]: undefined, issuedAt },
+    }])
     render(<VerifyPage />)
     searchAndVerify('did:artifact:bafkreiabc')
     await waitFor(() => expect(screen.getByText('Needs review')).toBeInTheDocument())
-    expect(screen.getByText('Controller authorization window could not be established.')).toBeInTheDocument()
+    expect(screen.getByText('Responsibility claim is missing required fields.')).toBeInTheDocument()
+    expect(screen.queryByText('Responsibility claim issuedAt is missing or invalid.')).not.toBeInTheDocument()
   })
 
-  it('still requires controller authorization when issuance is inside the window', async () => {
+  it.each([null, BigInt(100), BigInt(200)])('skips window errors for an unauthorized key with start %s', async (anchoredFrom) => {
     mockGetVerifiedAttestations.mockResolvedValueOnce([responsibilityClaimAttestation])
-    mockGetControllerAuthorization.mockResolvedValueOnce({ authorized: false, anchoredFrom: BigInt(100), until: null })
+    mockGetControllerAuthorization.mockResolvedValueOnce({ authorized: false, anchoredFrom, until: null })
     render(<VerifyPage />)
     searchAndVerify('did:artifact:bafkreiabc')
     await waitFor(() => expect(screen.getByText('Needs review')).toBeInTheDocument())
     expect(screen.getByText('Attester is not an authorized controller for the responsible party.')).toBeInTheDocument()
     expect(screen.queryByText("Claim was issued outside the controller's authorization window.")).not.toBeInTheDocument()
+    expect(screen.queryByText('Controller authorization window could not be established.')).not.toBeInTheDocument()
   })
 
   it('shows the window check and failure reason for non-website responsibility claims', async () => {

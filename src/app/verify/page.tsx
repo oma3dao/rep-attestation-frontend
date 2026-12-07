@@ -534,11 +534,12 @@ async function verifyResponsibilityClaimForArtifact(
   const responsibilityTypes = getDecodedStringArray(attestation, "responsibilityType")
   const subjectLabel = getDecodedString(attestation, "subjectLabel")
   const issuedAt = toClaimIssuedAt(attestation.decodedData?.issuedAt)
+  const requiredFieldsValid = !!responsibleParty && !!subject && responsibilityTypes.length > 0
   const chainId = getActiveChain().id
   const controllerDid = `did:pkh:eip155:${chainId}:${attestation.attester.toLowerCase()}`
 
   const checks = {
-    schemaValid: attestation.schemaId === "responsibility-claim" && !!responsibleParty && !!subject && responsibilityTypes.length > 0 && issuedAt !== null,
+    schemaValid: attestation.schemaId === "responsibility-claim" && requiredFieldsValid && issuedAt !== null,
     subjectMatches: subject.toLowerCase() === artifactDid.toLowerCase(),
     notRevoked: attestation.revocationTime === 0,
     currentlyEffective: isCurrentlyEffective(attestation),
@@ -547,8 +548,8 @@ async function verifyResponsibilityClaimForArtifact(
   }
   const reasons: string[] = []
 
-  if (!checks.schemaValid) reasons.push("Responsibility claim is missing required fields.")
-  if (issuedAt === null) reasons.push("Responsibility claim issuedAt is missing or invalid.")
+  if (!requiredFieldsValid) reasons.push("Responsibility claim is missing required fields.")
+  else if (issuedAt === null) reasons.push("Responsibility claim issuedAt is missing or invalid.")
   if (!checks.subjectMatches) reasons.push("Responsibility claim subject does not match this artifact DID.")
   if (!checks.notRevoked) reasons.push("Responsibility claim has been revoked.")
   if (!checks.currentlyEffective) reasons.push("Responsibility claim is not currently effective.")
@@ -562,17 +563,15 @@ async function verifyResponsibilityClaimForArtifact(
         ...getProviderAndEas(chainId),
       })
       checks.controllerAuthorized = authorization.authorized
-      if (authorization.anchoredFrom == null) {
-        reasons.push("Controller authorization window could not be established.")
+      if (!checks.controllerAuthorized) {
+        reasons.push("Attester is not an authorized controller for the responsible party.")
       } else if (issuedAt !== null) {
-        checks.issuedDuringAuthorizationWindow = issuedAt >= authorization.anchoredFrom &&
-          (authorization.until == null || issuedAt < authorization.until)
+        checks.issuedDuringAuthorizationWindow =
+          (authorization.anchoredFrom == null || issuedAt >= authorization.anchoredFrom) &&
+          (authorization.until == null || issuedAt <= authorization.until)
         if (!checks.issuedDuringAuthorizationWindow) {
           reasons.push("Claim was issued outside the controller's authorization window.")
         }
-      }
-      if (!checks.controllerAuthorized) {
-        reasons.push("Attester is not an authorized controller for the responsible party.")
       }
     } catch (err) {
       reasons.push(err instanceof Error ? err.message : "Controller authorization check failed.")
