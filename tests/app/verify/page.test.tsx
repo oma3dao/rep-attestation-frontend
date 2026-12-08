@@ -5,6 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mockGetVerifiedAttestations = vi.fn()
 const mockGetControllerConfirmation = vi.fn()
 const mockGetPublicTrustAnchors = vi.fn()
+const mockGetControllerAuthorization = vi.fn()
+const mockProvider = {}
+const mockEasAddress = `0x${'e'.repeat(40)}`
+
+vi.mock('@oma3/omatrust/reputation', () => ({
+  getControllerAuthorization: (...args: unknown[]) => mockGetControllerAuthorization(...args),
+}))
 let mockTrustAnchors = { version: 1, updatedAt: '', widgetOrigins: [], chains: {}, registries: [] as unknown[] }
 
 vi.mock('@oma3/omatrust/identity', async () => {
@@ -31,6 +38,7 @@ vi.mock('@/lib/blockchain', () => ({
 vi.mock('@/lib/attestation-queries', () => ({
   getVerifiedAttestationsForDIDWithMetadata: (...args: unknown[]) => mockGetVerifiedAttestations(...args),
   sortByCategoryPriority: (attestations: unknown[]) => attestations,
+  getProviderAndEas: () => ({ provider: mockProvider, easContractAddress: mockEasAddress }),
 }))
 
 vi.mock('@/lib/omatrust-backend', () => ({
@@ -79,6 +87,7 @@ const responsibilityClaimAttestation = {
     subject: 'did:artifact:bafkreiabc',
     subjectLabel: 'example artifact',
     responsibilityType: ['creator'],
+    issuedAt: 100,
     effectiveAt: 0,
     expiresAt: 0,
   },
@@ -112,6 +121,7 @@ describe('Verify page', () => {
     mockTrustAnchors = { version: 1, updatedAt: '', widgetOrigins: [], chains: {}, registries: [] }
     mockGetPublicTrustAnchors.mockResolvedValue(mockTrustAnchors)
     mockGetVerifiedAttestations.mockResolvedValue([attestation])
+    mockGetControllerAuthorization.mockResolvedValue({ authorized: true, anchoredFrom: BigInt(100), until: null })
     mockGetControllerConfirmation.mockResolvedValue({
       subject: { did: 'did:web:example.com', label: 'example.com' },
       domain: 'example.com',
@@ -495,6 +505,7 @@ describe('Verify page', () => {
   })
 
   it('shows failed verification reasons on website claims', async () => {
+    mockGetControllerAuthorization.mockResolvedValueOnce({ authorized: false, anchoredFrom: null, until: null })
     mockGetVerifiedAttestations.mockResolvedValueOnce([responsibilityClaimAttestation])
     mockGetControllerConfirmation.mockResolvedValue({
       subject: { did: 'did:web:example.com', label: 'example.com' },
@@ -514,6 +525,108 @@ describe('Verify page', () => {
     expect(
       screen.getByText('Attester is not an authorized controller for the responsible party.')
     ).toBeInTheDocument()
+  })
+
+  it.each([
+    ['before the start', 99, BigInt(100), BigInt(200), false],
+    ['at the start', 100, BigInt(100), BigInt(200), true],
+    ['one second before the end', 199, BigInt(100), BigInt(200), true],
+    ['at the inclusive end', 200, BigInt(100), BigInt(200), true],
+    ['after the end', 201, BigInt(100), BigInt(200), false],
+    ['at an open-ended start', 100, BigInt(100), null, true],
+    ['after an open-ended start', 1000, BigInt(100), null, true],
+    ['before an open-ended start', 99, BigInt(100), null, false],
+    ['with bigint timestamps at the end', BigInt('9007199254740993'), BigInt('9007199254740992'), BigInt('9007199254740993'), true],
+    ['with bigint timestamps after the end', BigInt('9007199254740994'), BigInt('9007199254740992'), BigInt('9007199254740993'), false],
+    ['with no start bound', 0, null, null, true],
+    ['with no start bound at the end', 200, null, BigInt(200), true],
+    ['with no start bound after the end', 201, null, BigInt(200), false],
+    ['with decimal string timestamps', '100', BigInt(100), null, true],
+  ])('checks claim issuance %s', async (_label, issuedAt, anchoredFrom, until, passes) => {
+    mockGetVerifiedAttestations.mockResolvedValueOnce([{
+      ...responsibilityClaimAttestation,
+      decodedData: { ...responsibilityClaimAttestation.decodedData, issuedAt },
+    }])
+    mockGetControllerAuthorization.mockResolvedValueOnce({ authorized: true, anchoredFrom, until })
+
+    render(<VerifyPage />)
+    searchAndVerify('did:artifact:bafkreiabc')
+
+    await waitFor(() => {
+      expect(screen.getByText(passes ? 'Verified' : 'Needs review')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Issued during authorization window')).toBeInTheDocument()
+    if (!passes) {
+      expect(screen.getByText("Claim was issued outside the controller's authorization window.")).toBeInTheDocument()
+      expect(screen.queryByText('Verified')).not.toBeInTheDocument()
+    }
+    expect(mockGetControllerAuthorization).toHaveBeenCalledWith({
+      subjectDid: 'did:web:example.com',
+      controllerDid: 'did:pkh:eip155:66238:0x123',
+      chain: 'eip155:66238',
+      provider: mockProvider,
+      easContractAddress: mockEasAddress,
+    })
+  })
+
+  it.each([undefined, null, '', 'invalid', -1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    'does not verify claims with invalid issuedAt %s', async (issuedAt) => {
+      mockGetVerifiedAttestations.mockResolvedValueOnce([{
+        ...responsibilityClaimAttestation,
+        decodedData: { ...responsibilityClaimAttestation.decodedData, issuedAt },
+      }])
+      render(<VerifyPage />)
+      searchAndVerify('did:artifact:bafkreiabc')
+      await waitFor(() => expect(screen.getByText('Needs review')).toBeInTheDocument())
+      expect(screen.getByText('Responsibility claim issuedAt is missing or invalid.')).toBeInTheDocument()
+      expect(screen.queryByText('Responsibility claim is missing required fields.')).not.toBeInTheDocument()
+    }
+  )
+
+  it.each(['responsibleParty', 'subject', 'responsibilityType'].flatMap((field) =>
+    [undefined, 'invalid'].map((issuedAt) => ({ field, issuedAt }))
+  ))('uses only the generic field error when $field is missing and issuedAt is $issuedAt', async ({ field, issuedAt }) => {
+    mockGetVerifiedAttestations.mockResolvedValueOnce([{
+      ...responsibilityClaimAttestation,
+      decodedData: { ...responsibilityClaimAttestation.decodedData, [field]: undefined, issuedAt },
+    }])
+    render(<VerifyPage />)
+    searchAndVerify('did:artifact:bafkreiabc')
+    await waitFor(() => expect(screen.getByText('Needs review')).toBeInTheDocument())
+    expect(screen.getByText('Responsibility claim is missing required fields.')).toBeInTheDocument()
+    expect(screen.queryByText('Responsibility claim issuedAt is missing or invalid.')).not.toBeInTheDocument()
+  })
+
+  it.each([null, BigInt(100), BigInt(200)])('skips window errors for an unauthorized key with start %s', async (anchoredFrom) => {
+    mockGetVerifiedAttestations.mockResolvedValueOnce([responsibilityClaimAttestation])
+    mockGetControllerAuthorization.mockResolvedValueOnce({ authorized: false, anchoredFrom, until: null })
+    render(<VerifyPage />)
+    searchAndVerify('did:artifact:bafkreiabc')
+    await waitFor(() => expect(screen.getByText('Needs review')).toBeInTheDocument())
+    expect(screen.getByText('Attester is not an authorized controller for the responsible party.')).toBeInTheDocument()
+    expect(screen.queryByText("Claim was issued outside the controller's authorization window.")).not.toBeInTheDocument()
+    expect(screen.queryByText('Controller authorization window could not be established.')).not.toBeInTheDocument()
+  })
+
+  it('shows the window check and failure reason for non-website responsibility claims', async () => {
+    mockGetVerifiedAttestations.mockResolvedValueOnce([{
+      ...responsibilityClaimAttestation,
+      decodedData: { ...responsibilityClaimAttestation.decodedData, responsibleParty: `did:pkh:eip155:66238:${attestation.attester}`, issuedAt: 99 },
+    }])
+    render(<VerifyPage />)
+    searchAndVerify('did:artifact:bafkreiabc')
+    await waitFor(() => expect(screen.getByText('Needs review')).toBeInTheDocument())
+    expect(screen.getByText('Issued during authorization window')).toBeInTheDocument()
+    expect(screen.getByText("Claim was issued outside the controller's authorization window.")).toBeInTheDocument()
+  })
+
+  it('does not verify a claim when the authorization lookup fails', async () => {
+    mockGetVerifiedAttestations.mockResolvedValueOnce([responsibilityClaimAttestation])
+    mockGetControllerAuthorization.mockRejectedValueOnce(new Error('Authorization unavailable'))
+    render(<VerifyPage />)
+    searchAndVerify('did:artifact:bafkreiabc')
+    await waitFor(() => expect(screen.getByText('Needs review')).toBeInTheDocument())
+    expect(screen.getByText('Authorization unavailable')).toBeInTheDocument()
   })
 
   it('marks revoked responsibility claims as Needs review', async () => {
