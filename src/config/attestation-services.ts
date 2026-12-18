@@ -1,4 +1,27 @@
-import { omachainTestnet, omachainMainnet } from './chains'
+import { ALL_CHAINS } from './chains'
+
+import type { TrustAnchorsResponse } from '@/lib/omatrust-backend'
+
+type Chain = typeof ALL_CHAINS[number]
+export type EasDeployment = {
+  chain: Chain
+  address: string
+  schemas?: Record<string, string>
+}
+
+// Never accept RPC URLs from remote metadata. An explicit disabled deployment
+// overrides the local default, while missing entries retain local support.
+export function discoverEasDeployments(anchors: TrustAnchorsResponse['chains'] = {}): EasDeployment[] {
+  return ALL_CHAINS.flatMap(chain => {
+    const anchor = anchors[`eip155:${chain.id}`] ?? anchors[chain.id]
+    const local = 'easContract' in chain.contracts ? chain.contracts.easContract : undefined
+    const address = anchor ? anchor.easContract : local
+    if (typeof address !== 'string' || !/^0x[0-9a-f]{40}$/i.test(address) || /^0x0{40}$/i.test(address)) return []
+    return [{ chain, address, schemas: anchor ? anchor.schemas ?? {} : undefined }]
+  })
+}
+
+const deployments = discoverEasDeployments()
 
 // Attestation service configuration
 export interface AttestationServiceConfig {
@@ -20,11 +43,8 @@ export const EAS_CONFIG: AttestationServiceConfig = {
   description: 'Decentralized attestation service on OMAChain',
   website: 'https://attest.org/',
   docs: 'https://docs.attest.org/',
-  supportedChains: [omachainTestnet.id, omachainMainnet.id],
-  contracts: {
-    [omachainTestnet.id]: omachainTestnet.contracts.easContract!,
-    [omachainMainnet.id]: omachainMainnet.contracts.easContract!,
-  },
+  supportedChains: deployments.map(({ chain }) => chain.id),
+  contracts: Object.fromEntries(deployments.map(({ chain, address }) => [chain.id, address])),
   features: [
     'On-chain attestations',
     'Schema registry',
@@ -32,10 +52,7 @@ export const EAS_CONFIG: AttestationServiceConfig = {
     'Composable attestations',
     'OMAChain native'
   ],
-  estimatedGasCost: {
-    [omachainTestnet.id]: BigInt('100000'),
-    [omachainMainnet.id]: BigInt('100000')
-  }
+  estimatedGasCost: Object.fromEntries(deployments.map(({ chain }) => [chain.id, BigInt(100000)]))
 }
 
 // All available attestation services

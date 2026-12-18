@@ -4,12 +4,8 @@ import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent, ty
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { normalizeDid, isSameControllerId } from "@oma3/omatrust/identity"
-import * as reputation from "@oma3/omatrust/reputation"
-import type { Hex } from "@oma3/omatrust/reputation"
-import { useActiveAccount } from "thirdweb/react"
-import { ethers6Adapter } from "thirdweb/adapters/ethers6"
+import { useEASClient } from "@/lib/eas"
 import { ExternalLink, Info, RefreshCw } from "lucide-react"
-import { client } from "@/app/client"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -46,14 +42,13 @@ import {
   getAllAttestationsForDIDWithMetadata,
   type EnrichedAttestationResult,
 } from "@/lib/attestation-queries"
-import { getActiveThirdwebChain, useWallet } from "@/lib/blockchain"
+import { useWallet } from "@/lib/blockchain"
 import { getContractAddress } from "@/config/attestation-services"
 import { getChainById } from "@/config/chains"
 import { callControllerWitness } from "@/lib/controller-witness-client"
 import { PublicKeyInput } from "@/components/public-key-input"
 import { DidPkhInput } from "@/components/did-pkh-input"
 
-const activeThirdwebChain = getActiveThirdwebChain()
 
 // ---------------------------------------------------------------------------
 // Dashboard context
@@ -1870,7 +1865,7 @@ function ServiceTrustWorkspace({
 
 function DashboardContent() {
   const { isConnected, address, chainId } = useWallet()
-  const account = useActiveAccount()
+  const { revokeAttestation } = useEASClient()
   const searchParams = useSearchParams()
   const { session, isSessionLoading, openAuthDialog } = useBackendSession()
 
@@ -1981,7 +1976,7 @@ function DashboardContent() {
   }, [loadAttestations])
 
   const handleRevoke = useCallback(async (attestation: EnrichedAttestationResult) => {
-    if (!address || !account || !easContractAddress) {
+    if (!address || !easContractAddress) {
       setError("Wallet account or EAS contract not available.")
       return
     }
@@ -1991,30 +1986,15 @@ function DashboardContent() {
       setRevokingUid(attestation.uid)
       setError(null)
 
-      const signer = await ethers6Adapter.signer.toEthers({
-        client,
-        chain: activeThirdwebChain,
-        account,
-      })
-      if (!signer) throw new Error("Failed to obtain signer.")
-
-      await reputation.revokeAttestation({
-        signer,
-        easContractAddress: easContractAddress as Hex,
-        schemaUid: attestation.schema as Hex,
-        uid: attestation.uid as Hex,
-      })
-
+      await revokeAttestation({ uid: attestation.uid, schemaUid: attestation.schema })
       await loadAttestations()
     } catch (err) {
-      // TODO: restore SDK err.message once OMA token is available and revocation works end-to-end
-      // setError(err instanceof Error ? err.message : "Failed to revoke attestation.")
-      setError("Attestation revocation is not available yet.")
+      setError(err instanceof Error ? err.message : "Failed to revoke attestation.")
     } finally {
       setRevokingUid(null)
       setRevokeTarget(null)
     }
-  }, [account, address, easContractAddress, loadAttestations])
+  }, [address, easContractAddress, loadAttestations, revokeAttestation])
 
   const openDetailModal = useCallback((attestation: EnrichedAttestationResult) => {
     setSelectedAttestation(attestation)

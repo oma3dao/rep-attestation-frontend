@@ -5,6 +5,7 @@ import "./globals.css"
 import { Header } from "@/components/header"
 import { Providers } from "@/components/providers"
 import { PreAlphaBanner } from "@/components/pre-alpha-banner"
+import { PrivacyFooter } from "@/components/privacy-footer"
 
 const inter = Inter({
   subsets: ["latin"],
@@ -58,6 +59,7 @@ export default function RootLayout({
           <Header />
         </Suspense>
         <main className="min-h-screen bg-transparent">{children}</main>
+        <PrivacyFooter />
         </Providers>
       </body>
     </html>

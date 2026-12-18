@@ -418,7 +418,25 @@ export function useEASClient() {
 
   return {
     createAttestation,
-    revokeAttestation: async () => { throw new Error('Revocation not implemented yet') },
+    revokeAttestation: async ({ uid, schemaUid }: { uid: string; schemaUid: string }) => {
+      const mode = session?.wallet?.executionMode
+      if (mode === 'subscription') {
+        throw new Error('Sponsored revocation is temporarily unavailable.')
+      }
+      if (mode !== 'native') {
+        throw new Error('Unable to confirm wallet execution mode. Please sign in again.')
+      }
+
+      const signer = await ethers6Adapter.signer.toEthers({ client, chain: activeThirdwebChain, account })
+      if (!signer) throw new Error('Failed to obtain wallet signer.')
+      const { txHash } = await reputation.revokeAttestation({
+        signer,
+        easContractAddress,
+        schemaUid: schemaUid as Hex,
+        uid: uid as Hex,
+      })
+      return txHash
+    },
     getAttestation: async () => { throw new Error('Get attestation not implemented yet') },
     registerSchema: async () => { throw new Error('Register schema not implemented yet') },
     getSchema: async () => { throw new Error('Get schema not implemented yet') },

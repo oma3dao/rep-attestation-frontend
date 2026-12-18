@@ -11,6 +11,7 @@ export default defineConfig({
     server: {
       deps: {
         inline: [
+          /@oma3\/omatrust/,
           '@ethereum-attestation-service/eas-sdk',
           /@ethereum-attestation-service\/eas-sdk/,
         ],
@@ -53,10 +54,6 @@ export default defineConfig({
       '@ethereum-attestation-service/eas-sdk': path.resolve(
         __dirname,
         './node_modules/@ethereum-attestation-service/eas-sdk/dist/lib.commonjs/index.js'
-      ),
-      '@oma3/omatrust/reputation': path.resolve(
-        __dirname,
-        './node_modules/@oma3/omatrust/dist/reputation/index.cjs'
       ),
       '@oma3/omatrust/widgets': path.resolve(
         __dirname,
