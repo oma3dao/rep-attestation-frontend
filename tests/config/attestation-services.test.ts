@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  discoverEasDeployments,
   EAS_CONFIG,
   ATTESTATION_SERVICES,
   ATTESTATION_QUERY_CONFIG,
@@ -189,4 +190,18 @@ describe('attestation-services config', () => {
       });
     });
   });
+});
+
+it('discovers EAS on known RPCs and skips disabled, malformed and unknown networks', () => {
+  const entry = { name: 'Base', easContract: '0x' + 'a'.repeat(40), schemas: {} };
+  const deployments = discoverEasDeployments({
+    'eip155:8453': entry,
+    'eip155:6623': { ...entry, easContract: '0x' + '0'.repeat(40) },
+    'eip155:66238': { ...entry, easContract: 'invalid' },
+    'eip155:999999': entry,
+  });
+  expect(deployments).toEqual([expect.objectContaining({
+    chain: expect.objectContaining({ id: 8453, rpc: 'https://mainnet.base.org' }),
+    address: entry.easContract,
+  })]);
 });

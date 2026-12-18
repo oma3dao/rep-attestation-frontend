@@ -124,6 +124,20 @@ describe('attestation-queries', () => {
       });
     });
 
+    it('uses the discovered contract and schema UID on another network', async () => {
+      const uid = '0x' + 'd'.repeat(64);
+      const address = '0x' + 'a'.repeat(40);
+      vi.spyOn(schemas, 'getAllSchemas').mockReturnValue([{ id: 'certification' } as schemas.AttestationSchema]);
+      vi.mocked(reputation.listAttestations).mockResolvedValue([sdkAttestation(uid)]);
+      const results = await getVerifiedAttestationsForDIDWithMetadata('did:web:example.com', 100, {
+        chain: chains.base, address, schemas: { certification: uid, unknown: 'bad' },
+      });
+      expect(reputation.listAttestations).toHaveBeenCalledWith(expect.objectContaining({
+        easContractAddress: address, schemas: [uid],
+      }));
+      expect(results[0]).toMatchObject({ chainId: 8453, schemaId: 'certification' });
+    });
+
     it('runs proof verification only for user review schemas', async () => {
       vi.mocked(getContractAddress).mockReturnValue('0x' + '1'.repeat(40));
       vi.spyOn(chains, 'getChainById').mockReturnValue({ id: 66238, rpc: 'https://rpc.testnet.chain.oma3.org/' } as any);

@@ -17,7 +17,7 @@ export interface AttestationResult {
 export interface AttestationServiceClient {
   // Core attestation operations
   createAttestation(data: AttestationData): Promise<AttestationResult>
-  revokeAttestation(attestationId: string): Promise<string> // returns tx hash
+  revokeAttestation(params: { uid: string; schemaUid: string }): Promise<string> // returns tx hash
   getAttestation(attestationId: string): Promise<any>
   
   // Schema operations  

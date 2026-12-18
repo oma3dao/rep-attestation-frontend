@@ -6,23 +6,12 @@
  */
 
 import { describe, it, expect, beforeAll } from 'vitest'
-import { createRequire } from 'module'
 import { Wallet } from 'ethers'
-import type { PrepareDelegatedAttestationParams } from '@oma3/omatrust/reputation'
-const require = createRequire(import.meta.url)
-
-let splitSignature: (signature: string) => { v: number; r: string; s: string }
-let buildDelegatedAttestationTypedData: (params: PrepareDelegatedAttestationParams) => {
-  domain: Record<string, unknown>
-  types: Record<string, unknown>
-  message: Record<string, unknown>
-}
-
-beforeAll(async () => {
-  const mod = require('@oma3/omatrust/reputation')
-  splitSignature = mod.splitSignature
-  buildDelegatedAttestationTypedData = mod.buildDelegatedAttestationTypedData
-})
+import {
+  buildDelegatedAttestationTypedData,
+  splitSignature,
+  type PrepareDelegatedAttestationParams,
+} from '@oma3/omatrust/reputation'
 
 describe('buildDelegatedAttestationTypedData', () => {
   const mockParams: PrepareDelegatedAttestationParams = {

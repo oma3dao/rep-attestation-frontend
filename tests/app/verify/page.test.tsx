@@ -140,6 +140,17 @@ describe('Verify page', () => {
     })
   })
 
+  it('keeps testnet results when a second testnet fails and excludes mainnet', async () => {
+    const entry = { name: 'test', easContract: '0x' + '1'.repeat(40), schemas: {} }
+    mockTrustAnchors.chains = { 'eip155:66238': entry, 'eip155:84532': entry, 'eip155:1': entry }
+    mockGetVerifiedAttestations.mockResolvedValueOnce([attestation]).mockRejectedValueOnce(new Error('offline'))
+    render(<VerifyPage />)
+    searchAndVerify('did:web:example.com')
+    expect(await screen.findByText('Attestations on Base Sepolia')).toBeInTheDocument()
+    expect(screen.getByText(/Could not load attestations/)).toBeInTheDocument()
+    expect(mockGetVerifiedAttestations).toHaveBeenCalledTimes(2)
+  })
+
   it('shows a Google-style search before results', () => {
     render(<VerifyPage />)
     expect(screen.getByText('OMATrust')).toBeInTheDocument()

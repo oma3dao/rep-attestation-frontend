@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge"
 import type { EnrichedAttestationResult } from "@/lib/attestation-queries"
 import { getAttestationFieldLabel, isHiddenAttestationField } from "@/lib/display"
 import { Shield, Award, LinkIcon, Star, MessageSquare, ExternalLink } from "lucide-react"
+import { getChainById } from "@/config/chains"
 import { getActiveChain } from "@/lib/blockchain"
 
 interface AttestationDetailModalProps {
@@ -76,8 +77,8 @@ export function AttestationDetailModal({ isOpen, onClose, attestation }: Attesta
 
   const Icon = schemaIcons[attestation.schemaId || ''] || Shield
   const date = new Date(attestation.time * 1000)
-  const chain = getActiveChain()
-  const explorerBase = chain.blockExplorers?.[0]?.url
+  const chain = attestation.chainId ? getChainById(attestation.chainId) : getActiveChain()
+  const explorerBase = chain?.blockExplorers?.[0]?.url
   const explorerUrl = explorerBase
     ? attestation.txHash
       ? `${explorerBase}/tx/${attestation.txHash}`

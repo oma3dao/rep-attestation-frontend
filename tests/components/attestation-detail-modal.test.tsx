@@ -19,6 +19,13 @@ describe('AttestationDetailModal', () => {
     schemaTitle: 'Certification',
   };
 
+  it('links to the source chain explorer for cross-chain results', () => {
+    render(<AttestationDetailModal isOpen={true} onClose={() => {}}
+      attestation={{ ...baseAttestation, chainId: 8453, txHash: '0xabc' }} />);
+    expect(screen.getByRole('link', { name: /view transaction onchain/i }))
+      .toHaveAttribute('href', 'https://basescan.org/tx/0xabc');
+  });
+
   it('returns null when attestation is null', () => {
     const { container } = render(
       <AttestationDetailModal isOpen={true} onClose={() => {}} attestation={null} />

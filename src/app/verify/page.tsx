@@ -26,6 +26,8 @@ import {
   getProviderAndEas,
   type EnrichedAttestationResult,
 } from "@/lib/attestation-queries"
+import type { EasDeployment } from "@/config/attestation-services"
+import { queryVerificationChains } from "@/lib/verify-chains"
 import { getActiveChain } from "@/lib/blockchain"
 import {
   getControllerConfirmation,
@@ -104,6 +106,8 @@ type EnrichedArtifactVerificationResult = {
 }
 
 type VerifyResult = {
+  active: EasDeployment
+  additional: Awaited<ReturnType<typeof queryVerificationChains>>["additional"]
   query: string
   subjectDid: string
   method: DidMethod
@@ -527,7 +531,8 @@ function Signal({ active, label }: { active: boolean; label: string }) {
 
 async function verifyResponsibilityClaimForArtifact(
   attestation: EnrichedAttestationResult,
-  artifactDid: string
+  artifactDid: string,
+  deployment: EasDeployment
 ): Promise<EnrichedVerifiedResponsibilityClaim> {
   const responsibleParty = getDecodedString(attestation, "responsibleParty")
   const subject = getDecodedString(attestation, "subject")
@@ -560,7 +565,7 @@ async function verifyResponsibilityClaimForArtifact(
         subjectDid: responsibleParty,
         controllerDid,
         chain: `eip155:${chainId}`,
-        ...getProviderAndEas(chainId),
+        ...getProviderAndEas(chainId, deployment),
       })
       checks.controllerAuthorized = authorization.authorized
       if (!checks.controllerAuthorized) {
@@ -593,6 +598,7 @@ async function verifyResponsibilityClaimForArtifact(
 }
 
 async function buildArtifactVerification(
+  deployment: EasDeployment,
   artifactDid: string,
   attestations: EnrichedAttestationResult[],
   approvedIssuers: Map<string, Set<string>>
@@ -600,7 +606,7 @@ async function buildArtifactVerification(
   const responsibilityClaims = await Promise.all(
     attestations
       .filter((attestation) => attestation.schemaId === "responsibility-claim")
-      .map((attestation) => verifyResponsibilityClaimForArtifact(attestation, artifactDid))
+      .map((attestation) => verifyResponsibilityClaimForArtifact(attestation, artifactDid, deployment))
   )
   const securityAssessments = attestations
     .filter((attestation) => attestation.schemaId === "security-assessment")
@@ -977,19 +983,15 @@ export default function VerifyPage() {
         ? Promise.resolve(null)
         : getControllerConfirmation({ subjectDid: resolved })
 
-      const [attestationsRaw, trustAnchorsResult, confirmationResult] = await Promise.allSettled([
-        getVerifiedAttestationsForDIDWithMetadata(resolved),
+      const [trustAnchorsResult, confirmationResult] = await Promise.allSettled([
         getPublicTrustAnchors(),
         confirmationPromise,
       ])
-
-      if (attestationsRaw.status === "rejected") {
-        throw attestationsRaw.reason instanceof Error
-          ? attestationsRaw.reason
-          : new Error("Failed to fetch attestations.")
-      }
-
-      const baseAttestations = sortByCategoryPriority(attestationsRaw.value)
+      const { primary, additional, active } = await queryVerificationChains(
+        resolved,
+        trustAnchorsResult.status === "fulfilled" ? trustAnchorsResult.value.chains : undefined
+      )
+      const baseAttestations = sortByCategoryPriority(primary)
 
       const approvedIssuers = new Map<string, Set<string>>()
       if (trustAnchorsResult.status === "fulfilled") {
@@ -1017,7 +1019,7 @@ export default function VerifyPage() {
       }
 
       const artifact = artifactMode
-        ? await buildArtifactVerification(resolved, baseAttestations, approvedIssuers)
+        ? await buildArtifactVerification(active, resolved, baseAttestations, approvedIssuers)
         : null
       const attestations = artifact ? sortByCategoryPriority(artifact.allAttestations) : baseAttestations
       const authorizedParties = method === "web"
@@ -1032,6 +1034,8 @@ export default function VerifyPage() {
       })
 
       setResult({
+        active,
+        additional,
         query: rawQuery.trim(),
         subjectDid: resolved,
         method,
@@ -1100,7 +1104,9 @@ export default function VerifyPage() {
     try {
       const [confirmation, domainAttestations] = await Promise.all([
         getControllerConfirmation({ subjectDid: domainDid }),
-        getVerifiedAttestationsForDIDWithMetadata(domainDid),
+        result.active.schemas
+          ? getVerifiedAttestationsForDIDWithMetadata(domainDid, 100, result.active)
+          : getVerifiedAttestationsForDIDWithMetadata(domainDid),
       ])
       const checked = buildKeyAuthorization(
         result.subjectDid,
@@ -1384,6 +1390,15 @@ export default function VerifyPage() {
                 />
               </section>
             )}
+            {result.additional.map(({ id, name, data }) => (
+              <section key={id} className="rounded-xl border border-border/70 bg-card/70 px-4 py-4 sm:px-8">
+                <h3 className="technical-label text-primary">Attestations on {name}</h3>
+                <p className="text-sm text-muted-foreground">
+                  {data ? "Shown for reference only. These do not affect verification." : "Could not load attestations from this chain."}
+                </p>
+                {data && <LatestAttestations showHeading={false} data={data} emptyMessage="No attestations found on this chain." />}
+              </section>
+            ))}
           </div>
         </div>
       )}

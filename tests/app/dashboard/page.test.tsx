@@ -21,6 +21,7 @@ vi.mock('next/navigation', () => ({
 }))
 
 vi.mock('thirdweb/react', () => ({
+  useActiveWallet: () => null,
   useActiveAccount: () => mockUseActiveAccount(),
 }))
 
@@ -115,7 +116,7 @@ const OTHER_ADDRESS = '0x2222222222222222222222222222222222222222'
 function makeSession(overrides: Record<string, unknown> = {}) {
   return {
     account: { displayName: 'Test User' },
-    wallet: { did: `did:pkh:eip155:66238:${WALLET_ADDRESS}` },
+    wallet: { executionMode: 'native', did: `did:pkh:eip155:66238:${WALLET_ADDRESS}` },
     primarySubject: null,
     ...overrides,
   }
@@ -546,7 +547,7 @@ describe('Dashboard Page', () => {
 
   it('calls revokeAttestation and refreshes list on successful revocation', async () => {
     setupConnected()
-    mockRevokeAttestation.mockResolvedValue(undefined)
+    mockRevokeAttestation.mockResolvedValue({ txHash: '0x123' })
     mockGetAttestationsByAttesterWithMetadata
       .mockResolvedValueOnce([makeAttestation({ revocable: true, revocationTime: 0, attester: WALLET_ADDRESS })])
       .mockResolvedValueOnce([makeAttestation({ revocable: true, revocationTime: 1700000000, attester: WALLET_ADDRESS })])
@@ -571,6 +572,28 @@ describe('Dashboard Page', () => {
     })
   })
 
+  it.each([
+    ['subscription', 'Sponsored revocation is temporarily unavailable.'],
+    [undefined, 'Unable to confirm wallet execution mode. Please sign in again.'],
+  ])('does not request a signer for execution mode %s', async (executionMode, message) => {
+    setupConnected()
+    const { ethers6Adapter } = await import('thirdweb/adapters/ethers6')
+    mockUseBackendSession.mockReturnValue({
+      session: makeSession({ wallet: { ...makeSession().wallet, executionMode } }),
+    })
+    mockGetAttestationsByAttesterWithMetadata.mockResolvedValue([
+      makeAttestation({ revocable: true, revocationTime: 0, attester: WALLET_ADDRESS }),
+    ])
+
+    render(<DashboardPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke' }))
+
+    expect(await screen.findByText(message!)).toBeInTheDocument()
+    expect(ethers6Adapter.signer.toEthers).not.toHaveBeenCalled()
+    expect(mockRevokeAttestation).not.toHaveBeenCalled()
+  })
+
   it('shows error when revocation fails', async () => {
     setupConnected()
     mockRevokeAttestation.mockRejectedValue(new Error('User rejected transaction'))
@@ -590,6 +613,7 @@ describe('Dashboard Page', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }))
 
     await waitFor(() => {
+      expect(mockRevokeAttestation).toHaveBeenCalledTimes(1)
       expect(screen.getByText('User rejected transaction')).toBeInTheDocument()
     })
   })

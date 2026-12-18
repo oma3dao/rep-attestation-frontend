@@ -1,7 +1,15 @@
 import type { NextConfig } from "next";
+import path from "node:path";
+
+const analyticsLoader = path.resolve(__dirname, "scripts/disable-thirdweb-analytics.cjs");
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  turbopack: {
+    rules: {
+      "**/thirdweb/dist/{esm,cjs}/analytics/track/index.js": { loaders: [analyticsLoader] },
+    },
+  },
   async rewrites() {
     return [
       // Preview environment: route to preview widget
@@ -27,6 +35,10 @@ const nextConfig: NextConfig = {
     ];
   },
   webpack: (config) => {
+    config.module.rules.push({
+      test: /[\\/]thirdweb[\\/]dist[\\/](esm|cjs)[\\/]analytics[\\/]track[\\/]index\.js$/,
+      use: analyticsLoader,
+    });
     config.externals.push('pino-pretty', 'lokijs', 'encoding');
     
     // Handle React Native dependencies for MetaMask SDK (via Web3Auth)

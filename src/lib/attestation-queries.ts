@@ -16,7 +16,7 @@ import { ethers } from 'ethers'
 import { getAllSchemas, type AttestationSchema } from '@/config/schemas'
 import { getActiveChain } from '@/lib/blockchain'
 import { getChainById } from '@/config/chains'
-import { getContractAddress, ATTESTATION_QUERY_CONFIG } from '@/config/attestation-services'
+import { type EasDeployment, getContractAddress, ATTESTATION_QUERY_CONFIG } from '@/config/attestation-services'
 
 export interface AttestationQueryOptions {
     schemaUID: string
@@ -27,6 +27,7 @@ export interface AttestationQueryOptions {
 }
 
 export interface EnrichedAttestationResult {
+    chainId?: number
     uid: string
     schema: string
     attester: string
@@ -57,11 +58,12 @@ const PROOF_VERIFICATION_SCHEMA_IDS = new Set([
  * Create a provider and resolve the EAS contract address for a given chain.
  * Uses getChainById to look up the RPC URL so we don't hardcode any chain.
  */
-export function getProviderAndEas(chainId: number) {
-    const easContractAddress = getContractAddress('eas', chainId)
+export function getProviderAndEas(chainId: number, deployment?: EasDeployment) {
+    if (deployment && deployment.chain.id !== chainId) throw new Error("EAS deployment chain mismatch")
+    const easContractAddress = deployment?.address ?? getContractAddress('eas', chainId)
     if (!easContractAddress) throw new Error(`EAS not deployed on chain ${chainId}`)
 
-    const chainConfig = getChainById(chainId)
+    const chainConfig = deployment?.chain ?? getChainById(chainId)
     if (!chainConfig) throw new Error(`Unknown chain ${chainId}`)
 
     const provider = new ethers.JsonRpcProvider(chainConfig.rpc)
@@ -99,6 +101,7 @@ function toFrontendResult(
     }
 
     return {
+        chainId,
         uid: att.uid,
         schema: att.schema,
         attester: att.attester,
@@ -222,11 +225,19 @@ export async function getAllAttestationsForDIDWithMetadata(
  */
 export async function getVerifiedAttestationsForDIDWithMetadata(
     did: string,
-    limit: number = 100
+    limit: number = 100,
+    deployment?: EasDeployment
 ): Promise<EnrichedAttestationResult[]> {
-    const chainId = getActiveChain().id
-    const { provider, easContractAddress } = getProviderAndEas(chainId)
-    const deployedSchemaUids = getDeployedSchemaUids(chainId)
+    const chainId = deployment?.chain.id ?? getActiveChain().id
+    const { provider, easContractAddress } = getProviderAndEas(chainId, deployment)
+    const byUid = new Map<Hex, AttestationSchema>()
+    for (const schema of getAllSchemas()) {
+        const uid = deployment?.schemas ? deployment.schemas[schema.id] : schema.deployedUIDs?.[chainId]
+        if (uid && /^0x[0-9a-f]{64}$/i.test(uid) && !/^0x0{64}$/i.test(uid)) {
+            byUid.set(uid.toLowerCase() as Hex, schema)
+        }
+    }
+    const deployedSchemaUids = Array.from(byUid.keys())
 
     if (deployedSchemaUids.length === 0) {
         return []
@@ -241,7 +252,7 @@ export async function getVerifiedAttestationsForDIDWithMetadata(
     })
 
     return Promise.all(results.map(async att => {
-        const schema = findSchemaByUid(att.schema, chainId)
+        const schema = byUid.get(att.schema.toLowerCase() as Hex)
         let enriched = att
         if (schema?.easSchemaString && att.raw) {
             try {

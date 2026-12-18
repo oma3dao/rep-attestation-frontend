@@ -220,6 +220,12 @@ export const base = {
   contracts: {}
 };
 
+// RPCs available for discovery. Wallet support remains a separate decision.
+export const ALL_CHAINS = [
+  omachainTestnet, omachainMainnet, bscTestnet, bscMainnet,
+  sepolia, mainnet, baseSepolia, base,
+]
+
 export const SUPPORTED_CHAINS = [omachainTestnet, omachainMainnet];
 export const DEFAULT_CHAIN = omachainTestnet;
 
@@ -273,5 +279,5 @@ export function getChainName(chainId: number): string {
  * Get chain configuration by chain ID
  */
 export function getChainById(chainId: number) {
-  return SUPPORTED_CHAINS.find(chain => chain.id === chainId);
+  return ALL_CHAINS.find(chain => chain.id === chainId);
 } 
